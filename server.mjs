@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// agy-desktop-mcp: talks to the running Antigravity Desktop language server
+// via ConversationService (Connect HTTP+JSON). Read-only tools for now.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import net from "node:net";
+import { spawn } from "node:child_process";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+
+const HOME = os.homedir();
+const ENV_PATH =
+  process.env.AGY_DESKTOP_ENV ||
+  path.join(HOME, ".gemini", "antigravity", "scratch", "whatsapp-router", "env.json");
+const BRAIN_DIR =
+  process.env.AGY_DESKTOP_BRAIN || path.join(HOME, ".gemini", "antigravity", "brain");
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Re-read on every call: address and token change whenever Antigravity restarts.
+function loadEnv() {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(ENV_PATH, "utf8"));
+  } catch (e) {
+    throw new Error(`Cannot read ${ENV_PATH}: ${e.message}`);
+  }
+  const address = raw.ANTIGRAVITY_LS_ADDRESS;
+  const token = raw.ANTIGRAVITY_CSRF_TOKEN;
+  if (!address || !token) throw new Error("env.json is missing ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN");
+  return { address, token };
+}
+
+const DAEMON_DIR =
+  process.env.AGY_DESKTOP_DAEMON || path.join(HOME, ".gemini", "antigravity", "daemon");
+const LS_EXE =
+  process.env.AGY_DESKTOP_LS_EXE ||
+  path.join(HOME, "AppData", "Local", "Programs", "antigravity", "resources", "bin", "language_server.exe");
+
+function portOpen(port) {
+  return new Promise((resolve) => {
+    const s = net.createConnection({ host: "127.0.0.1", port, timeout: 500 });
+    s.once("connect", () => { s.destroy(); resolve(true); });
+    s.once("timeout", () => { s.destroy(); resolve(false); });
+    s.once("error", () => resolve(false));
+  });
+}
+
+// Live connection candidates: Antigravity's daemon hub files first (always fresh), env.json as fallback.
+async function candidates() {
+  const out = [];
+  try {
+    const files = fs.readdirSync(DAEMON_DIR)
+      .filter((f) => /^hub_.*\.json$/.test(f))
+      .map((f) => ({ f, t: fs.statSync(path.join(DAEMON_DIR, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const { f } of files) {
+      try {
+        const d = JSON.parse(fs.readFileSync(path.join(DAEMON_DIR, f), "utf8"));
+        const port = Number(d.httpPort || 0);
+        const token = String(d.csrfToken || "").trim();
+        if (port && token && (await portOpen(port))) out.push({ address: `localhost:${port}`, token, source: "daemon" });
+      } catch { /* skip unreadable hub file */ }
+    }
+  } catch { /* no daemon dir */ }
+  try { out.push({ ...loadEnv(), source: "env.json" }); } catch { /* no env.json */ }
+  return out;
+}
+
+async function rpc(method, body = {}) {
+  const cands = await candidates();
+  if (!cands.length) throw new Error("No Antigravity connection found (no live daemon hub file and no usable env.json). Is Antigravity Desktop running?");
+  let lastErr;
+  for (const { address, token, source } of cands) {
+    let res;
+    try {
+      res = await fetch(`http://${address}/product.v1.ConversationService/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": token },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (e) {
+      lastErr = new Error(`Cannot reach Antigravity at ${address} via ${source} (${e.cause?.code || e.message})`);
+      continue;
+    }
+    const text = await res.text();
+    if ([401, 403, 404].includes(res.status)) {
+      lastErr = new Error(`${method} rejected via ${source}: HTTP ${res.status} ${text.slice(0, 200)}`);
+      continue;
+    }
+    if (!res.ok) throw new Error(`${method} failed: HTTP ${res.status} ${text.slice(0, 300)}`);
+    return text ? JSON.parse(text) : {};
+  }
+  throw lastErr;
+}
+
+function runLs(args, env) {
+  return new Promise((resolve) => {
+    const p = spawn(LS_EXE, args, { env, windowsHide: true });
+    let out = "", err = "";
+    const timer = setTimeout(() => p.kill(), 30000);
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    p.on("error", (e) => { clearTimeout(timer); resolve({ code: -1, out, err: String(e.message) }); });
+    p.on("close", (code) => { clearTimeout(timer); resolve({ code, out, err }); });
+  });
+}
+const brief = (c) => ({
+  id: c.id,
+  title: c.annotations?.title || c.state?.summary || "",
+  runState: c.state?.runState,
+  updated: c.state?.updateTime,
+  pinned: c.annotations?.pinned || false,
+  archived: c.annotations?.archived || false,
+  tags: c.annotations?.tags || c.metadata?.tags || [],
+});
+const ok = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 2) }] });
+const fail = (e) => ({ isError: true, content: [{ type: "text", text: String(e.message || e) }] });
+
+const server = new McpServer({ name: "agy-desktop-mcp", version: "0.1.0" });
+
+server.tool(
+  "desktop_list",
+  "List conversations shown in the Antigravity Desktop window, most recent first.",
+  { pageSize: z.number().int().min(1).max(100).default(20), includeArchived: z.boolean().default(false) },
+  async ({ pageSize, includeArchived }) => {
+    try {
+      const r = await rpc("ListConversations", { pageSize, includeArchived });
+      return ok({ conversations: (r.conversations || []).map(brief), nextPageToken: r.nextPageToken || null });
+    } catch (e) { return fail(e); }
+  }
+);
+
+server.tool(
+  "desktop_status",
+  "Get a Desktop conversation's title, run state (IDLE/RUNNING/CANCELLING) and summary.",
+  { conversationId: z.string().regex(UUID) },
+  async ({ conversationId }) => {
+    try {
+      const r = await rpc("GetConversation", { conversationId });
+      const c = r.conversation || r;
+      return ok({ ...brief(c), summary: c.state?.summary || "" });
+    } catch (e) { return fail(e); }
+  }
+);
+
+server.tool(
+  "desktop_read",
+  "Read the most recent transcript steps of a Desktop conversation (user inputs and agent replies). Best used once runState is IDLE.",
+  { conversationId: z.string().regex(UUID), maxSteps: z.number().int().min(1).max(50).default(10), maxChars: z.number().int().min(100).max(8000).default(2000) },
+  async ({ conversationId, maxSteps, maxChars }) => {
+    try {
+      const file = path.join(BRAIN_DIR, conversationId, ".system_generated", "logs", "transcript.jsonl");
+      if (!fs.existsSync(file)) throw new Error(`No transcript at ${file}. If this conversation was started by the agy CLI it lives under .gemini\\antigravity-cli instead.`);
+      const rows = [];
+      for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const o = JSON.parse(line);
+          const content = (o.content || "").trim();
+          if (!content) continue;
+          rows.push({ step: o.step_index, type: o.type, at: (o.created_at || "").slice(0, 19), content: content.length > maxChars ? content.slice(0, maxChars) + " …[truncated]" : content });
+        } catch { /* skip malformed line */ }
+      }
+      return ok({ conversationId, totalMessages: rows.length, messages: rows.slice(-maxSteps) });
+    } catch (e) { return fail(e); }
+  }
+);
+
+server.tool(
+  "desktop_create",
+  "Create a new conversation in the Antigravity Desktop window list. With no prompt it is created empty and idle; with a prompt, the agent starts running it immediately (uses model quota).",
+  {
+    title: z.string().min(1).max(120).optional(),
+    prompt: z.string().min(1).max(8000).optional(),
+    model: z.enum(["flash_lite", "flash", "pro"]).optional(),
+    tags: z.array(z.string().max(40)).max(10).optional(),
+  },
+  async ({ title, prompt, model, tags }) => {
+    try {
+      const body = {};
+      if (title) body.title = title;
+      if (model) body.model = model;
+      if (tags?.length) body.tags = tags;
+      if (prompt) body.prompt = [{ text: prompt }];
+      const r = await rpc("CreateConversation", body);
+      const c = r.conversation || r;
+      return ok({ created: brief(c), startedRun: Boolean(prompt) });
+    } catch (e) { return fail(e); }
+  }
+);
+
+server.tool(
+  "desktop_send",
+  "Send a message into an EXISTING Antigravity Desktop conversation window. This writes into a live chat and starts an agent run (uses model quota). Requires confirm=true.",
+  {
+    conversationId: z.string().regex(UUID),
+    message: z.string().min(1).max(8000),
+    confirm: z.literal(true),
+  },
+  async ({ conversationId, message }) => {
+    try {
+      const prompt = `[Message from Claude via agy-desktop-mcp]\n${message}`;
+      const cands = await candidates();
+      if (!cands.length) throw new Error("No Antigravity connection found. Is Antigravity Desktop running?");
+      let last = "";
+      for (const c of cands) {
+        const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: c.address, ANTIGRAVITY_CSRF_TOKEN: c.token };
+        const r = await runLs(["agentapi", "send-message", conversationId, prompt], env);
+        const clean = (s) => String(s).split(c.token).join("<redacted>").trim();
+        if (r.code === 0 && !/"error"/i.test(r.out)) return ok({ sent: true, via: c.source, output: clean(r.out).slice(0, 500) });
+        last = `via ${c.source}: code=${r.code} stdout=${clean(r.out).slice(0, 300)} stderr=${clean(r.err).slice(0, 300)}`;
+      }
+      throw new Error(`send-message failed (${last})`);
+    } catch (e) { return fail(e); }
+  }
+);
+
+await server.connect(new StdioServerTransport());

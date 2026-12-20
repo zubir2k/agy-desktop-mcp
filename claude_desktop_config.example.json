@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agy-desktop": {
+      "command": "node",
+      "args": ["C:/path/to/agy-desktop-mcp/server.mjs"],
+      "env": {
+        "AGY_DESKTOP_ENV": "C:/Users/<YOUR_USER>/.gemini/antigravity/scratch/whatsapp-router/env.json",
+        "AGY_DESKTOP_BRAIN": "C:/Users/<YOUR_USER>/.gemini/antigravity/brain"
+      }
+    }
+  }
+}
