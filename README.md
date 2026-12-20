@@ -1,29 +1,75 @@
 # agy-desktop-mcp
 
-MCP bridge to the **Antigravity Desktop** app, so conversations are visible in the Desktop chat list
-(unlike the `agy` CLI bridge, which uses a separate `.gemini\antigravity-cli` store).
+An MCP server that bridges Claude to the **Antigravity Desktop** app, so conversations Claude creates or messages show up in the Desktop chat list.
+
+The `agy` CLI keeps its conversations in a separate store (`.gemini\antigravity-cli`), so anything started through a CLI-based bridge never appears in the Desktop window. This server talks to the Desktop app's own `ConversationService` instead.
+
+> **Unofficial.** This relies on Antigravity internals (the local language server's `ConversationService`, the `agentapi` command and the daemon hub files) that are not a documented public API. An Antigravity update may break it.
 
 ## Tools
 | Tool | What it does |
 | :--- | :--- |
-| `desktop_list` | List Desktop conversations (ConversationService `ListConversations`) |
+| `desktop_list` | List Desktop conversations (`ListConversations`) |
 | `desktop_status` | Title and run state of one conversation (`GetConversation`) |
 | `desktop_read` | Read recent transcript steps from `brain\<id>\.system_generated\logs\transcript.jsonl` |
-| `desktop_create` | Create a conversation (`CreateConversation`). With `prompt` it starts a run immediately (uses quota); without it, it is created empty and idle |
+| `desktop_create` | Create a conversation (`CreateConversation`). With `prompt` it starts an agent run immediately; without it, the chat is created empty and idle |
 | `desktop_send` | Send a message into an existing conversation (`language_server.exe agentapi send-message`). Requires `confirm: true` |
+
+## Quota and usage warning
+**Every agent run uses your Antigravity model quota.** Two of the tools start runs:
+
+- `desktop_create` **with a `prompt`** starts a run immediately.
+- `desktop_send` **always** starts a run in the target conversation, because the agent has to read and answer the message.
+
+Read-only tools (`desktop_list`, `desktop_status`, `desktop_read`) and `desktop_create` **without** a prompt do not start a run.
+
+Things to keep in mind, especially if an AI agent is calling these tools on your behalf:
+
+- A runaway loop (an agent that keeps messaging a chat that keeps answering) can burn through quota quickly. Review what your agent is allowed to call.
+- `desktop_send` writes into a live chat, so it requires `confirm: true` to make the call explicit.
+- Use `model: "flash_lite"` on `desktop_create` for cheap tests. The default is `flash`.
+- Keep prompts short and specific for smoke tests ("reply with one word").
+- Each chat you create stays in your Desktop list until you archive or delete it. This server has no delete tool.
 
 ## Behaviour to know
 - `desktop_send` queues a message for the target agent. It is delivered and answered only if the conversation has run at least once.
-  On a never-run (empty) conversation the message stays in `brain\<id>\.system_generated\messages\undelivered`.
+  On a never-run (empty) conversation the message stays in `brain\<id>\.system_generated\messages\undelivered` and nobody answers it.
   To start a fresh chat that answers, use `desktop_create` with a `prompt`.
-- A run takes a few seconds; poll `desktop_status` until `RUN_STATE_IDLE`, then `desktop_read`.
+- A run takes a few seconds. Poll `desktop_status` until `RUN_STATE_IDLE`, then call `desktop_read`.
+- `desktop_read` reads the transcript from disk, so the MCP server must run on the same machine as Antigravity.
 
 ## Auth
-Address and CSRF token come from Antigravity's own `%USERPROFILE%\.gemini\antigravity\daemon\hub_*.json` (newest live one first),
-with `...\scratch\whatsapp-router\env.json` as a fallback (override with `AGY_DESKTOP_ENV`). Both change on every Antigravity restart,
-so they are resolved on every call. The token is never logged or returned.
+The server resolves the language server address and CSRF token on every call, because both change whenever Antigravity restarts:
+
+1. Antigravity's own `~/.gemini/antigravity/daemon/hub_*.json` files (newest live one first).
+2. Fallback: a JSON file with `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` (see `env.example.json`), pointed to by `AGY_DESKTOP_ENV`.
+
+The token is never logged or returned in tool output. Never commit a real `env.json`; it is in `.gitignore`.
 
 ## Setup
-`npm install`, then add to `claude_desktop_config.json`:
-`"antigravity-desktop": { "command": "node", "args": ["D:\\Apps\\Gemini\\agy-desktop-mcp\\server.mjs"] }`
-and fully restart Claude Desktop.
+```
+npm install
+```
+Then add the server to your Claude Desktop config (see `claude_desktop_config.example.json`):
+```json
+{
+  "mcpServers": {
+    "antigravity-desktop": {
+      "command": "node",
+      "args": ["C:/path/to/agy-desktop-mcp/server.mjs"]
+    }
+  }
+}
+```
+Fully quit and reopen Claude Desktop (quit from the tray icon, not just the window).
+
+## Environment variables
+| Variable | Default |
+| :--- | :--- |
+| `AGY_DESKTOP_ENV` | fallback `env.json` path (optional) |
+| `AGY_DESKTOP_BRAIN` | `~/.gemini/antigravity/brain` |
+| `AGY_DESKTOP_DAEMON` | `~/.gemini/antigravity/daemon` |
+| `AGY_DESKTOP_LS_EXE` | `~/AppData/Local/Programs/antigravity/resources/bin/language_server.exe` |
+
+## License
+MIT
