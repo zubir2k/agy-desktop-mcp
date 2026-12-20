@@ -1,5 +1,10 @@
 # agy-desktop-mcp
 
+[![npm version](https://img.shields.io/npm/v/agy-desktop-mcp)](https://www.npmjs.com/package/agy-desktop-mcp)
+[![npm downloads](https://img.shields.io/npm/dm/agy-desktop-mcp)](https://www.npmjs.com/package/agy-desktop-mcp)
+[![GitHub Release](https://img.shields.io/github/v/release/zubir2k/agy-desktop-mcp)](https://github.com/zubir2k/agy-desktop-mcp/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 An MCP server that bridges Claude to the **Antigravity Desktop** app, so conversations Claude creates or messages show up in the Desktop chat list.
 
 The `agy` CLI keeps its conversations in a separate store (`.gemini\antigravity-cli`), so anything started through a CLI-based bridge never appears in the Desktop window. This server talks to the Desktop app's own `ConversationService` instead.
@@ -36,7 +41,7 @@ Things to keep in mind, especially if an AI agent is calling these tools on your
 - `desktop_send` queues a message for the target agent. It is delivered and answered only if the conversation has run at least once.
   On a never-run (empty) conversation the message stays in `brain\<id>\.system_generated\messages\undelivered` and nobody answers it.
   To start a fresh chat that answers, use `desktop_create` with a `prompt`.
-- A run takes a few seconds. Poll `desktop_status` until `RUN_STATE_IDLE`, then call `desktop_read`.
+- A run takes a few seconds. By default `desktop_send` (`wait: true`) polls and returns the reply for you; if you pass `wait: false`, poll `desktop_status` until `RUN_STATE_IDLE`, then call `desktop_read`.
 - `desktop_read` reads the transcript from disk, so the MCP server must run on the same machine as Antigravity.
 
 ## Auth
@@ -86,7 +91,7 @@ Fully quit and reopen Claude Desktop (quit from the tray icon, not just the wind
 | `AGY_DESKTOP_ENV` | fallback `env.json` path (optional) |
 | `AGY_DESKTOP_BRAIN` | `~/.gemini/antigravity/brain` |
 | `AGY_DESKTOP_DAEMON` | `~/.gemini/antigravity/daemon` |
-| `AGY_DESKTOP_LS_EXE` | `~/AppData/Local/Programs/antigravity/resources/bin/language_server.exe` |
+| `AGY_DESKTOP_LS_EXE` | `~/AppData/Local/Programs/antigravity/resources/bin/language_server.exe` (Windows default; set explicitly on macOS/Linux) |
 
 ## License
 MIT
