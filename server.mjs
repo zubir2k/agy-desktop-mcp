@@ -119,12 +119,15 @@ const brief = (c) => ({
 const ok = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: "text", text: String(e.message || e) }] });
 
-const server = new McpServer({ name: "agy-desktop-mcp", version: "0.3.0" });
+const server = new McpServer({ name: "agy-desktop-mcp", version: "0.3.1" });
 
 server.tool(
   "desktop_list",
-  "List conversations shown in the Antigravity Desktop window, most recent first.",
-  { pageSize: z.number().int().min(1).max(100).default(20), includeArchived: z.boolean().default(false) },
+  "List conversations in the Antigravity Desktop sidebar (metadata only, no message content), most recent first.",
+  {
+    pageSize: z.number().int().min(1).max(100).default(20).describe("Maximum number of conversations to return (1-100)."),
+    includeArchived: z.boolean().default(false).describe("Include archived conversations in the list."),
+  },
   async ({ pageSize, includeArchived }) => {
     try {
       const r = await rpc("ListConversations", { pageSize, includeArchived });
@@ -135,8 +138,10 @@ server.tool(
 
 server.tool(
   "desktop_status",
-  "Get a Desktop conversation's title, run state (IDLE/RUNNING/CANCELLING) and summary.",
-  { conversationId: z.string().regex(UUID) },
+  "Poll a Desktop conversation's live runState (RUN_STATE_IDLE, RUN_STATE_RUNNING, RUN_STATE_CANCELLING) and auto-summary via RPC. Does not read transcript messages.",
+  {
+    conversationId: z.string().regex(UUID).describe("Target Desktop conversation UUID."),
+  },
   async ({ conversationId }) => {
     try {
       const r = await rpc("GetConversation", { conversationId });
@@ -148,8 +153,12 @@ server.tool(
 
 server.tool(
   "desktop_read",
-  "Read the most recent transcript steps of a Desktop conversation (user inputs and agent replies). Best used once runState is IDLE.",
-  { conversationId: z.string().regex(UUID), maxSteps: z.number().int().min(1).max(50).default(10), maxChars: z.number().int().min(100).max(8000).default(2000) },
+  "Read past user inputs and agent replies from a Desktop conversation's local transcript.jsonl on disk. Read-only; use desktop_status if you only need live runState.",
+  {
+    conversationId: z.string().regex(UUID).describe("Target Desktop conversation UUID."),
+    maxSteps: z.number().int().min(1).max(50).default(10).describe("Maximum number of most recent message steps to return (1-50)."),
+    maxChars: z.number().int().min(100).max(8000).default(2000).describe("Maximum characters per message before truncation (100-8000)."),
+  },
   async ({ conversationId, maxSteps, maxChars }) => {
     try {
       const file = path.join(BRAIN_DIR, conversationId, ".system_generated", "logs", "transcript.jsonl");
@@ -171,12 +180,12 @@ server.tool(
 
 server.tool(
   "desktop_create",
-  "Create a new conversation in the Antigravity Desktop window list. With no prompt it is created empty and idle; with a prompt, the agent starts running it immediately (uses model quota).",
+  "Create a new conversation in the Antigravity Desktop window list. With no prompt it is created empty and idle; with a prompt, the agent starts running immediately (uses model quota).",
   {
-    title: z.string().min(1).max(120).optional(),
-    prompt: z.string().min(1).max(8000).optional(),
-    model: z.enum(["flash_lite", "flash", "pro"]).optional(),
-    tags: z.array(z.string().max(40)).max(10).optional(),
+    title: z.string().min(1).max(120).optional().describe("Optional display title shown in the Desktop sidebar."),
+    prompt: z.string().min(1).max(8000).optional().describe("Optional initial prompt; if set, starts an agent run immediately."),
+    model: z.enum(["flash_lite", "flash", "pro"]).optional().describe("Model tier for the initial run (defaults to flash)."),
+    tags: z.array(z.string().max(40)).max(10).optional().describe("Optional metadata tags for the conversation."),
   },
   async ({ title, prompt, model, tags }) => {
     try {
@@ -192,33 +201,6 @@ server.tool(
   }
 );
 
-server.tool(
-  "desktop_send",
-  "Send a message into an EXISTING Antigravity Desktop conversation window. This writes into a live chat and starts an agent run (uses model quota). Requires confirm=true.",
-  {
-    conversationId: z.string().regex(UUID),
-    message: z.string().min(1).max(8000),
-    confirm: z.literal(true),
-  },
-  async ({ conversationId, message }) => {
-    try {
-      const prompt = `[Message from Claude via agy-desktop-mcp]\n${message}`;
-      const cands = await candidates();
-      if (!cands.length) throw new Error("No Antigravity connection found. Is Antigravity Desktop running?");
-      let last = "";
-      for (const c of cands) {
-        const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: c.address, ANTIGRAVITY_CSRF_TOKEN: c.token };
-        const r = await runLs(["agentapi", "send-message", conversationId, prompt], env);
-        const clean = (s) => String(s).split(c.token).join("<redacted>").trim();
-        if (r.code === 0 && !/"error"/i.test(r.out)) return ok({ sent: true, via: c.source, output: clean(r.out).slice(0, 500) });
-        last = `via ${c.source}: code=${r.code} stdout=${clean(r.out).slice(0, 300)} stderr=${clean(r.err).slice(0, 300)}`;
-      }
-      throw new Error(`send-message failed (${last})`);
-    } catch (e) { return fail(e); }
-  }
-);
-
-// ---- desktop_ask: send, wait for the agent to finish, return its reply ----
 function transcriptRows(conversationId) {
   const file = path.join(BRAIN_DIR, conversationId, ".system_generated", "logs", "transcript.jsonl");
   if (!fs.existsSync(file)) return null;
@@ -241,8 +223,8 @@ async function sendToConversation(conversationId, message) {
   for (const c of cands) {
     const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: c.address, ANTIGRAVITY_CSRF_TOKEN: c.token };
     const r = await runLs(["agentapi", "send-message", conversationId, prompt], env);
-    if (r.code === 0 && !/"error"/i.test(r.out)) return c.source;
     const clean = (s) => String(s).split(c.token).join("<redacted>").trim();
+    if (r.code === 0 && !/"error"/i.test(r.out)) return { via: c.source, output: clean(r.out).slice(0, 500) };
     last = `via ${c.source}: code=${r.code} stdout=${clean(r.out).slice(0, 300)} stderr=${clean(r.err).slice(0, 300)}`;
   }
   throw new Error(`send-message failed (${last})`);
@@ -251,17 +233,22 @@ async function sendToConversation(conversationId, message) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 server.tool(
-  "desktop_ask",
-  "Send a message to an existing Desktop conversation, wait for the agent to finish, and return its reply in one call. Starts an agent run (uses model quota). The conversation must have run at least once. Requires confirm=true.",
+  "desktop_send",
+  "Send a message into an EXISTING, already-run Antigravity Desktop conversation and start an agent run (uses model quota). By default waits for the agent to finish and returns its reply (set wait=false to return immediately after queuing). Requires confirm=true.",
   {
-    conversationId: z.string().regex(UUID),
-    message: z.string().min(1).max(8000),
-    confirm: z.literal(true),
-    timeoutSeconds: z.number().int().min(5).max(600).default(120),
-    maxChars: z.number().int().min(200).max(20000).default(4000),
+    conversationId: z.string().regex(UUID).describe("Target Desktop conversation UUID (must have run at least once)."),
+    message: z.string().min(1).max(8000).describe("Message text to send to the Desktop agent."),
+    confirm: z.literal(true).describe("Must be true to confirm sending a message and consuming model quota."),
+    wait: z.boolean().default(true).describe("If true (default), wait for RUN_STATE_IDLE and return the agent's reply; if false, return immediately after queuing."),
+    timeoutSeconds: z.number().int().min(5).max(600).default(120).describe("Max seconds to wait for a reply when wait=true (5-600)."),
+    maxChars: z.number().int().min(200).max(20000).default(4000).describe("Max characters of reply text to return when wait=true (200-20000)."),
   },
-  async ({ conversationId, message, timeoutSeconds, maxChars }) => {
+  async ({ conversationId, message, wait, timeoutSeconds, maxChars }) => {
     try {
+      if (!wait) {
+        const { via, output } = await sendToConversation(conversationId, message);
+        return ok({ sent: true, via, output });
+      }
       const before = transcriptRows(conversationId);
       if (!before) {
         throw new Error(
@@ -270,7 +257,7 @@ server.tool(
         );
       }
       const baseline = before.reduce((m, r) => (Number.isFinite(r.step) && r.step > m ? r.step : m), -1);
-      const via = await sendToConversation(conversationId, message);
+      const { via } = await sendToConversation(conversationId, message);
 
       const deadline = Date.now() + timeoutSeconds * 1000;
       let idleStreak = 0;

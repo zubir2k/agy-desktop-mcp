@@ -10,19 +10,17 @@ The `agy` CLI keeps its conversations in a separate store (`.gemini\antigravity-
 ## Tools
 | Tool | What it does |
 | :--- | :--- |
-| `desktop_list` | List Desktop conversations (`ListConversations`) |
-| `desktop_status` | Title and run state of one conversation (`GetConversation`) |
-| `desktop_read` | Read recent transcript steps from `brain\<id>\.system_generated\logs\transcript.jsonl` |
+| `desktop_list` | List Desktop conversations (`ListConversations`, metadata only) |
+| `desktop_status` | Poll live `runState` and summary of one conversation (`GetConversation`) |
+| `desktop_read` | Read past message steps from `brain\<id>\.system_generated\logs\transcript.jsonl` |
 | `desktop_create` | Create a conversation (`CreateConversation`). With `prompt` it starts an agent run immediately; without it, the chat is created empty and idle |
-| `desktop_send` | Send a message into an existing conversation (`language_server.exe agentapi send-message`). Requires `confirm: true` |
-| `desktop_ask` | `desktop_send` plus waiting: sends a message, waits until the agent finishes, and returns its reply in one call. Requires `confirm: true` |
+| `desktop_send` | Send a message into an existing conversation (`language_server.exe agentapi send-message`). Waits for the reply by default (`wait: true`), or returns immediately with `wait: false`. Requires `confirm: true` |
 
 ## Quota and usage warning
 **Every agent run uses your Antigravity model quota.** Two of the tools start runs:
 
 - `desktop_create` **with a `prompt`** starts a run immediately.
-- `desktop_send` **always** starts a run in the target conversation, because the agent has to read and answer the message.
-- `desktop_ask` does the same as `desktop_send` and then waits for the reply, so each call costs exactly one run (a timeout does not cancel the run).
+- `desktop_send` **always** starts a run in the target conversation, because the agent has to read and answer the message (when `wait: true`, a timeout does not cancel the run).
 
 Read-only tools (`desktop_list`, `desktop_status`, `desktop_read`) and `desktop_create` **without** a prompt do not start a run.
 
