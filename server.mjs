@@ -218,4 +218,82 @@ server.tool(
   }
 );
 
+// ---- desktop_ask: send, wait for the agent to finish, return its reply ----
+function transcriptRows(conversationId) {
+  const file = path.join(BRAIN_DIR, conversationId, ".system_generated", "logs", "transcript.jsonl");
+  if (!fs.existsSync(file)) return null;
+  const rows = [];
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const o = JSON.parse(line);
+      rows.push({ step: Number(o.step_index), type: o.type, content: (o.content || "").trim() });
+    } catch { /* skip malformed line */ }
+  }
+  return rows;
+}
+
+async function sendToConversation(conversationId, message) {
+  const prompt = `[Message from Claude via agy-desktop-mcp]\n${message}`;
+  const cands = await candidates();
+  if (!cands.length) throw new Error("No Antigravity connection found. Is Antigravity Desktop running?");
+  let last = "";
+  for (const c of cands) {
+    const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: c.address, ANTIGRAVITY_CSRF_TOKEN: c.token };
+    const r = await runLs(["agentapi", "send-message", conversationId, prompt], env);
+    if (r.code === 0 && !/"error"/i.test(r.out)) return c.source;
+    const clean = (s) => String(s).split(c.token).join("<redacted>").trim();
+    last = `via ${c.source}: code=${r.code} stdout=${clean(r.out).slice(0, 300)} stderr=${clean(r.err).slice(0, 300)}`;
+  }
+  throw new Error(`send-message failed (${last})`);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+server.tool(
+  "desktop_ask",
+  "Send a message to an existing Desktop conversation, wait for the agent to finish, and return its reply in one call. Starts an agent run (uses model quota). The conversation must have run at least once. Requires confirm=true.",
+  {
+    conversationId: z.string().regex(UUID),
+    message: z.string().min(1).max(8000),
+    confirm: z.literal(true),
+    timeoutSeconds: z.number().int().min(5).max(600).default(120),
+    maxChars: z.number().int().min(200).max(20000).default(4000),
+  },
+  async ({ conversationId, message, timeoutSeconds, maxChars }) => {
+    try {
+      const before = transcriptRows(conversationId);
+      if (!before) {
+        throw new Error(
+          "This conversation has no transcript yet (it has never run), so a sent message would stay undelivered. " +
+            "Start it with desktop_create and a prompt instead."
+        );
+      }
+      const baseline = before.reduce((m, r) => (Number.isFinite(r.step) && r.step > m ? r.step : m), -1);
+      const via = await sendToConversation(conversationId, message);
+
+      const deadline = Date.now() + timeoutSeconds * 1000;
+      let idleStreak = 0;
+      let replies = [];
+      while (Date.now() < deadline) {
+        await sleep(2000);
+        const rows = transcriptRows(conversationId) || [];
+        replies = rows.filter((r) => r.step > baseline && r.type === "PLANNER_RESPONSE" && r.content);
+        let state = "";
+        try {
+          const r = await rpc("GetConversation", { conversationId });
+          state = (r.conversation || r).state?.runState || "";
+        } catch { /* transient; try again */ }
+        // done = a new agent reply exists AND the run has been idle for two consecutive polls
+        idleStreak = replies.length && state === "RUN_STATE_IDLE" ? idleStreak + 1 : 0;
+        if (idleStreak >= 2) break;
+      }
+      const timedOut = idleStreak < 2;
+      let text = replies.map((r) => r.content).join("\n\n");
+      if (text.length > maxChars) text = text.slice(0, maxChars) + " …[truncated]";
+      return ok({ conversationId, via, finished: !timedOut, timedOut, reply: text || null });
+    } catch (e) { return fail(e); }
+  }
+);
+
 await server.connect(new StdioServerTransport());
