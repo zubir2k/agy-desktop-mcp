@@ -28,6 +28,14 @@
     "claude",
     "claude-desktop"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zubir2k/agy-desktop-mcp.git"
+  },
+  "homepage": "https://github.com/zubir2k/agy-desktop-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/zubir2k/agy-desktop-mcp/issues"
+  },
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
