@@ -4,6 +4,7 @@ An MCP server that bridges Claude to the **Antigravity Desktop** app, so convers
 
 The `agy` CLI keeps its conversations in a separate store (`.gemini\antigravity-cli`), so anything started through a CLI-based bridge never appears in the Desktop window. This server talks to the Desktop app's own `ConversationService` instead.
 
+> [!WARNING]
 > **Unofficial.** This relies on Antigravity internals (the local language server's `ConversationService`, the `agentapi` command and the daemon hub files) that are not a documented public API. An Antigravity update may break it.
 
 ## Tools
@@ -14,12 +15,14 @@ The `agy` CLI keeps its conversations in a separate store (`.gemini\antigravity-
 | `desktop_read` | Read recent transcript steps from `brain\<id>\.system_generated\logs\transcript.jsonl` |
 | `desktop_create` | Create a conversation (`CreateConversation`). With `prompt` it starts an agent run immediately; without it, the chat is created empty and idle |
 | `desktop_send` | Send a message into an existing conversation (`language_server.exe agentapi send-message`). Requires `confirm: true` |
+| `desktop_ask` | `desktop_send` plus waiting: sends a message, waits until the agent finishes, and returns its reply in one call. Requires `confirm: true` |
 
 ## Quota and usage warning
 **Every agent run uses your Antigravity model quota.** Two of the tools start runs:
 
 - `desktop_create` **with a `prompt`** starts a run immediately.
 - `desktop_send` **always** starts a run in the target conversation, because the agent has to read and answer the message.
+- `desktop_ask` does the same as `desktop_send` and then waits for the reply, so each call costs exactly one run (a timeout does not cancel the run).
 
 Read-only tools (`desktop_list`, `desktop_status`, `desktop_read`) and `desktop_create` **without** a prompt do not start a run.
 
@@ -47,16 +50,32 @@ The server resolves the language server address and CSRF token on every call, be
 The token is never logged or returned in tool output. Never commit a real `env.json`; it is in `.gitignore`.
 
 ## Setup
-```
-npm install
-```
-Then add the server to your Claude Desktop config (see `claude_desktop_config.example.json`):
+Add the server to your Claude Desktop config (see `claude_desktop_config.example.json`):
 ```json
 {
   "mcpServers": {
-    "antigravity-desktop": {
+    "agy-desktop": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "agy-desktop-mcp"
+      ]
+    }
+  }
+}
+```
+Or, if running from a local clone:
+```bash
+npm install
+```
+```json
+{
+  "mcpServers": {
+    "agy-desktop": {
       "command": "node",
-      "args": ["C:/path/to/agy-desktop-mcp/server.mjs"]
+      "args": [
+        "C:/path/to/agy-desktop-mcp/server.mjs"
+      ]
     }
   }
 }

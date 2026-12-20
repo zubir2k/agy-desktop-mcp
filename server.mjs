@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // agy-desktop-mcp: talks to the running Antigravity Desktop language server
-// via ConversationService (Connect HTTP+JSON). Read-only tools for now.
+// via ConversationService (Connect HTTP+JSON). Tools: list, status, read, create, send, ask.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,15 +11,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 const HOME = os.homedir();
-const ENV_PATH =
-  process.env.AGY_DESKTOP_ENV ||
-  path.join(HOME, ".gemini", "antigravity", "scratch", "whatsapp-router", "env.json");
+// Optional fallback credentials file (see env.example.json). Live daemon hub files are tried first.
+const ENV_PATH = process.env.AGY_DESKTOP_ENV || "";
 const BRAIN_DIR =
   process.env.AGY_DESKTOP_BRAIN || path.join(HOME, ".gemini", "antigravity", "brain");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Re-read on every call: address and token change whenever Antigravity restarts.
 function loadEnv() {
+  if (!ENV_PATH) throw new Error("AGY_DESKTOP_ENV is not set");
   let raw;
   try {
     raw = JSON.parse(fs.readFileSync(ENV_PATH, "utf8"));
@@ -119,7 +119,7 @@ const brief = (c) => ({
 const ok = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: "text", text: String(e.message || e) }] });
 
-const server = new McpServer({ name: "agy-desktop-mcp", version: "0.1.0" });
+const server = new McpServer({ name: "agy-desktop-mcp", version: "0.3.0" });
 
 server.tool(
   "desktop_list",

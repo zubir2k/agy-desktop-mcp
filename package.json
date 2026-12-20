@@ -1,12 +1,33 @@
 {
   "name": "agy-desktop-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP bridge to the Antigravity Desktop app (ConversationService), so conversations appear in the Desktop window list.",
   "type": "module",
   "main": "server.mjs",
-  "scripts": {
-    "start": "node server.mjs"
+  "bin": {
+    "agy-desktop-mcp": "./server.mjs"
   },
+  "files": [
+    "server.mjs",
+    "README.md",
+    "LICENSE",
+    "env.example.json",
+    "claude_desktop_config.example.json"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "antigravity",
+    "claude",
+    "claude-desktop"
+  ],
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
